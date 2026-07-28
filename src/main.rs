@@ -11,13 +11,13 @@ use axum::{
     http::StatusCode,
     Json, Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use surrealdb::engine::remote::http::{Client, Http};
 use surrealdb::Surreal;
-use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::info;
+use utoipa::{OpenApi, ToSchema};
 
 use crate::dag::FlowDefinition;
 use crate::executor::{FlowExecutionState, FlowExecutor};
@@ -46,7 +46,11 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // Build routes
+    let swagger = utoipa_swagger_ui::SwaggerUi::new("/docs")
+        .url("/api/openapi.json", ApiDoc::openapi());
+
     let app = Router::new()
+        .merge(swagger)
         .route("/health", get(health))
         .route("/v1/flows", post(register_flow))
         .route("/v1/threads", get(list_executions).post(create_thread_run))
@@ -74,8 +78,8 @@ async fn connect_db() -> Option<Surreal<Client>> {
     match Surreal::new::<Http>(&endpoint).await {
         Ok(db) => {
             if let Err(e) = db.signin(surrealdb::opt::auth::Root {
-                username: &user,
-                password: &pass,
+                username: user.clone(),
+                password: pass.clone(),
             }).await {
                 info!("⚠️ Failed to authenticate to SurrealDB: {:?}. Running in memory-only mode.", e);
                 None
@@ -94,10 +98,26 @@ async fn connect_db() -> Option<Surreal<Client>> {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/health",
+    responses(
+        (status = 200, description = "Service health check", body = String)
+    )
+)]
 async fn health() -> &'static str {
     "{\"status\":\"ok\",\"service\":\"bgustflow\"}"
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/flows",
+    request_body = FlowDefinition,
+    responses(
+        (status = 200, description = "Flow blueprint registered", body = Value),
+        (status = 500, description = "Internal server error")
+    )
+)]
 async fn register_flow(
     State(state): State<AppState>,
     Json(payload): Json<FlowDefinition>,
@@ -112,12 +132,22 @@ async fn register_flow(
     })))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 struct CreateThreadRunRequest {
     flow_id: String,
     initial_context: Option<HashMap<String, Value>>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/threads",
+    request_body = CreateThreadRunRequest,
+    responses(
+        (status = 200, description = "Thread execution started", body = Value),
+        (status = 404, description = "Flow blueprint not found"),
+        (status = 500, description = "Internal server error")
+    )
+)]
 async fn create_thread_run(
     State(state): State<AppState>,
     Json(payload): Json<CreateThreadRunRequest>,
@@ -190,6 +220,17 @@ async fn create_thread_run(
     })))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/threads/{id}/state",
+    params(
+        ("id" = String, Path, description = "Execution ID")
+    ),
+    responses(
+        (status = 200, description = "Execution state", body = FlowExecutionState),
+        (status = 404, description = "Execution not found")
+    )
+)]
 async fn get_execution_state(
     Path(execution_id): Path<String>,
     State(state): State<AppState>,
@@ -219,6 +260,13 @@ async fn get_execution_state(
     Err(StatusCode::NOT_FOUND)
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/threads",
+    responses(
+        (status = 200, description = "List of execution states", body = Vec<FlowExecutionState>)
+    )
+)]
 async fn list_executions(
     State(state): State<AppState>,
 ) -> Json<Vec<FlowExecutionState>> {
@@ -250,12 +298,44 @@ nodes:
     config:
       to: "admin@bgust.corp"
       subject: "Pipeline Legal Completado"
-edges:
-  - from: "incoming_webhook"
-    to: "query_local_model"
-  - from: "query_local_model"
-    to: "clean_data"
-  - from: "clean_data"
-    to: "send_report"
-"#).unwrap()
+    edges:
+   - from: "incoming_webhook"
+     to: "query_local_model"
+   - from: "query_local_model"
+     to: "clean_data"
+   - from: "clean_data"
+     to: "send_report"
+ "#).unwrap()
 }
+
+#[derive(OpenApi)]
+#[openapi(
+    paths(
+        health,
+        register_flow,
+        create_thread_run,
+        get_execution_state,
+        list_executions,
+    ),
+    components(
+        schemas(
+            FlowDefinition,
+            FlowExecutionState,
+            CreateThreadRunRequest,
+        )
+    ),
+    info(
+        title = "bgustflow — Workflow & Agent Orchestrator",
+        description = "DAG-based workflow orchestration microservice. Supports flow registration, thread execution, and execution state tracking with optional SurrealDB persistence.",
+        version = "0.1.0",
+        contact(name = "B-GUST", email = "augustbenitogroup@gmail.com", url = "https://bgustops.com")
+    ),
+    servers(
+        (url = "http://localhost:5005", description = "Local development"),
+    ),
+    tags(
+        (name = "Flows", description = "Workflow blueprint management"),
+        (name = "Threads", description = "Execution thread lifecycle"),
+    ),
+)]
+struct ApiDoc;

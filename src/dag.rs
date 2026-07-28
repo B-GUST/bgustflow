@@ -4,21 +4,22 @@ use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::algo::toposort;
 use anyhow::{Result, anyhow};
 use serde_json::Value;
+use utoipa::ToSchema;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct NodeDefinition {
     pub id: String,
     pub node_type: String,
     pub config: Value,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct EdgeDefinition {
     pub from: String,
     pub to: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct FlowDefinition {
     pub id: String,
     pub nodes: Vec<NodeDefinition>,

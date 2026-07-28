@@ -5,9 +5,10 @@ use serde_json::Value;
 use std::collections::HashMap;
 use surrealdb::engine::remote::http::Client;
 use surrealdb::Surreal;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct FlowExecutionState {
     pub flow_id: String,
     pub execution_id: String,
