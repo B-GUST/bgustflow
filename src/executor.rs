@@ -1,4 +1,5 @@
 use crate::dag::{FlowDefinition, FlowGraph, NodeDefinition};
+use crate::persistence;
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,12 +17,14 @@ pub struct FlowExecutionState {
     pub current_node: Option<String>,
     pub context: HashMap<String, Value>,
     pub error: Option<String>,
+    pub node_statuses: HashMap<String, String>,
 }
 
 pub struct FlowExecutor {
     pub flow_id: String,
     pub execution_id: String,
     pub context: HashMap<String, Value>,
+    pub node_statuses: HashMap<String, String>,
     pub db: Option<Surreal<Client>>,
     pub state_tx: Option<tokio::sync::mpsc::UnboundedSender<FlowExecutionState>>,
 }
@@ -32,6 +35,7 @@ impl FlowExecutor {
             flow_id,
             execution_id: Uuid::new_v4().to_string(),
             context: HashMap::new(),
+            node_statuses: HashMap::new(),
             db,
             state_tx: None,
         }
@@ -51,7 +55,6 @@ impl FlowExecutor {
 
         println!("📝 [bgustflow] Executing flow '{}' with {} nodes.", self.flow_id, order.len());
 
-        // Save initial state to SurrealDB & memory
         self.save_checkpoint("Started", None).await?;
 
         for node_id in order {
@@ -59,11 +62,21 @@ impl FlowExecutor {
                 .ok_or_else(|| anyhow!("Node '{}' definition not found", node_id))?;
 
             self.save_checkpoint("Running", Some(&node_id)).await?;
+            self.persist_node_status(&node_id, "Running", None).await;
 
-            if let Err(e) = self.execute_node(node).await {
-                let err_msg = format!("{:?}", e);
-                self.save_checkpoint_with_error("Failed", Some(&node_id), Some(&err_msg)).await?;
-                return Err(anyhow!("Node '{}' execution failed: {:?}", node_id, e));
+            let result = self.execute_node(node).await;
+            match result {
+                Ok(()) => {
+                    self.node_statuses.insert(node_id.clone(), "Completed".to_string());
+                    self.persist_node_status(&node_id, "Completed", None).await;
+                }
+                Err(e) => {
+                    let err_msg = format!("{:?}", e);
+                    self.node_statuses.insert(node_id.clone(), "Failed".to_string());
+                    self.persist_node_status(&node_id, "Failed", Some(&err_msg)).await;
+                    self.save_checkpoint_with_error("Failed", Some(&node_id), Some(&err_msg)).await?;
+                    return Err(anyhow!("Node '{}' execution failed: {:?}", node_id, e));
+                }
             }
         }
 
@@ -78,7 +91,7 @@ impl FlowExecutor {
 
     async fn save_checkpoint_with_error(&self, status: &str, current_node: Option<&str>, error: Option<&str>) -> Result<()> {
         let node_str = current_node.map(|s| s.to_string());
-        
+
         if let Some(tx) = &self.state_tx {
             let state = FlowExecutionState {
                 flow_id: self.flow_id.clone(),
@@ -87,6 +100,7 @@ impl FlowExecutor {
                 current_node: node_str.clone(),
                 context: self.context.clone(),
                 error: error.map(|e| e.to_string()),
+                node_statuses: self.node_statuses.clone(),
             };
             let _ = tx.send(state);
         }
@@ -101,12 +115,30 @@ impl FlowExecutor {
                 "current_node": node_str,
                 "context": self.context,
                 "error": error,
+                "node_statuses": self.node_statuses,
             });
 
             let _: Vec<Value> = db.update(&record_id).content(data).await?;
             println!("💾 [bgustflow] Checkpoint saved to DB: status={}, node={:?}, error={:?}", status, node_str, error);
         }
         Ok(())
+    }
+
+    async fn persist_node_status(&self, node_id: &str, status: &str, error: Option<&str>) {
+        if let Some(db) = &self.db {
+            if let Err(e) = persistence::record_node_status(
+                db,
+                &self.execution_id,
+                &self.flow_id,
+                node_id,
+                status,
+                error,
+            )
+            .await
+            {
+                tracing::warn!("⚠️ [bgustflow] Failed to persist node status for '{}': {:?}", node_id, e);
+            }
+        }
     }
 
     async fn execute_node(&mut self, node: &NodeDefinition) -> Result<()> {

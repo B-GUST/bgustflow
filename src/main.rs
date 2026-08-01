@@ -1,5 +1,6 @@
 mod dag;
 mod executor;
+mod persistence;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -45,6 +46,30 @@ async fn main() -> anyhow::Result<()> {
         db: db_conn,
     };
 
+    // Hydrate in-memory flow registry from SurrealDB (best-effort)
+    if let Some(db) = &state.db {
+        let flows = state.flows.clone();
+        let db_clone = db.clone();
+        tokio::spawn(async move {
+            match persistence::list_flow_ids(&db_clone).await {
+                Ok(ids) => {
+                    let mut guard = flows.write().await;
+                    for id in ids {
+                        match persistence::fetch_flow_definition(&db_clone, &id).await {
+                            Ok(Some(def)) => {
+                                guard.insert(def.id.clone(), def);
+                            }
+                            Ok(None) => {}
+                            Err(e) => tracing::warn!("⚠️ Failed to hydrate flow '{}': {:?}", id, e),
+                        }
+                    }
+                    info!("💾 Hydrated {} flows from SurrealDB", guard.len());
+                }
+                Err(e) => tracing::warn!("⚠️ Failed to list flow ids: {:?}", e),
+            }
+        });
+    }
+
     // Build routes
     let swagger = utoipa_swagger_ui::SwaggerUi::new("/docs")
         .url("/api/openapi.json", ApiDoc::openapi());
@@ -53,8 +78,11 @@ async fn main() -> anyhow::Result<()> {
         .merge(swagger)
         .route("/health", get(health))
         .route("/v1/flows", post(register_flow))
+        .route("/v1/flows/:id", get(get_flow))
+        .route("/v1/flows/:id/graph", get(get_flow_graph))
         .route("/v1/threads", get(list_executions).post(create_thread_run))
         .route("/v1/threads/:id/state", get(get_execution_state))
+        .route("/v1/threads/:id/nodes", get(get_execution_node_statuses))
         .layer(TraceLayer::new_for_http())
         .layer(bgust_common::config::cors_layer())
         .with_state(state);
@@ -123,6 +151,16 @@ async fn register_flow(
     Json(payload): Json<FlowDefinition>,
 ) -> Result<Json<Value>, StatusCode> {
     let flow_id = payload.id.clone();
+    let flow_count = payload.nodes.len();
+
+    if let Some(db) = &state.db {
+        if let Err(e) = persistence::upsert_flow_definition(db, &payload).await {
+            tracing::error!("⚠️ [bgustflow] Failed to persist flow '{}': {:?}", flow_id, e);
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        info!("💾 [bgustflow] Persisted flow '{}' ({} nodes)", flow_id, flow_count);
+    }
+
     let mut flows = state.flows.write().await;
     flows.insert(flow_id.clone(), payload);
     info!("Registered new flow blueprint: '{}'", flow_id);
@@ -130,6 +168,76 @@ async fn register_flow(
         "status": "Registered",
         "flow_id": flow_id
     })))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/flows/{id}",
+    params(
+        ("id" = String, Path, description = "Flow blueprint ID")
+    ),
+    responses(
+        (status = 200, description = "Flow blueprint retrieved", body = FlowDefinition),
+        (status = 404, description = "Flow not found")
+    ),
+    tag = "Flows"
+)]
+async fn get_flow(
+    Path(flow_id): Path<String>,
+    State(state): State<AppState>,
+) -> Result<Json<FlowDefinition>, StatusCode> {
+    {
+        let flows = state.flows.read().await;
+        if let Some(f) = flows.get(&flow_id) {
+            return Ok(Json(f.clone()));
+        }
+    }
+
+    if let Some(db) = &state.db {
+        match persistence::fetch_flow_definition(db, &flow_id).await {
+            Ok(Some(def)) => {
+                let mut flows = state.flows.write().await;
+                flows.insert(flow_id.clone(), def.clone());
+                return Ok(Json(def));
+            }
+            Ok(None) => return Err(StatusCode::NOT_FOUND),
+            Err(e) => {
+                tracing::error!("DB error retrieving flow: {:?}", e);
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+        }
+    }
+
+    Err(StatusCode::NOT_FOUND)
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/flows/{id}/graph",
+    params(
+        ("id" = String, Path, description = "Flow blueprint ID")
+    ),
+    responses(
+        (status = 200, description = "Flow graph (definition + metadata)", body = Value),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "Flows"
+)]
+async fn get_flow_graph(
+    Path(flow_id): Path<String>,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, StatusCode> {
+    let db = match &state.db {
+        Some(d) => d,
+        None => return Err(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let graph = persistence::fetch_full_graph(db, &flow_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("DB error retrieving graph: {:?}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    Ok(Json(graph))
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
@@ -190,6 +298,7 @@ async fn create_thread_run(
         current_node: None,
         context: executor.context.clone(),
         error: None,
+        node_statuses: executor.node_statuses.clone(),
     };
     
     {
@@ -275,6 +384,41 @@ async fn list_executions(
     Json(list)
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/threads/{id}/nodes",
+    params(
+        ("id" = String, Path, description = "Execution ID")
+    ),
+    responses(
+        (status = 200, description = "Per-node execution status timeline", body = Value),
+        (status = 404, description = "Execution not found"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "Threads"
+)]
+async fn get_execution_node_statuses(
+    Path(execution_id): Path<String>,
+    State(state): State<AppState>,
+) -> Result<Json<Value>, StatusCode> {
+    let db = state.db.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+
+    {
+        let execs = state.executions.read().await;
+        if !execs.contains_key(&execution_id) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+    }
+
+    let statuses = persistence::fetch_node_statuses(db, &execution_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("DB error retrieving node statuses: {:?}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    Ok(Json(statuses))
+}
+
 fn get_default_legal_flow() -> FlowDefinition {
     serde_yaml::from_str(r#"
 id: "legal_processing_pipeline"
@@ -313,8 +457,11 @@ nodes:
     paths(
         health,
         register_flow,
+        get_flow,
+        get_flow_graph,
         create_thread_run,
         get_execution_state,
+        get_execution_node_statuses,
         list_executions,
     ),
     components(
@@ -326,8 +473,8 @@ nodes:
     ),
     info(
         title = "bgustflow — Workflow & Agent Orchestrator",
-        description = "DAG-based workflow orchestration microservice. Supports flow registration, thread execution, and execution state tracking with optional SurrealDB persistence.",
-        version = "0.1.0",
+        description = "DAG-based workflow orchestration microservice. Supports flow registration, thread execution, per-node status tracking, and execution state with optional SurrealDB persistence.",
+        version = "0.2.0",
         contact(name = "B-GUST", email = "augustbenitogroup@gmail.com", url = "https://bgustops.com")
     ),
     servers(
