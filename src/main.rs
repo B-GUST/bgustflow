@@ -87,7 +87,19 @@ async fn main() -> anyhow::Result<()> {
         .layer(bgust_common::config::cors_layer())
         .with_state(state);
 
-    let port = 5005;
+    let preferred = bgust_common::config::env_or("BGUST_FLOW_PORT", "5005")
+        .parse::<u16>()
+        .unwrap_or(5005);
+    let port = bgust_common::registry::bind_available(preferred, 100);
+    let _ = bgust_common::registry::register_service(
+        "bgustflow",
+        &format!("http://127.0.0.1:{port}"),
+        "/health",
+        "/api/openapi.json",
+        "Workflow & Agent Orchestrator",
+        &["flow", "orchestrator", "dag"],
+    );
+
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
     info!("📡 Web server listening on http://localhost:{}", port);
     
@@ -442,13 +454,13 @@ nodes:
     config:
       to: "admin@bgust.corp"
       subject: "Pipeline Legal Completado"
-    edges:
-   - from: "incoming_webhook"
-     to: "query_local_model"
-   - from: "query_local_model"
-     to: "clean_data"
-   - from: "clean_data"
-     to: "send_report"
+edges:
+  - from: "incoming_webhook"
+    to: "query_local_model"
+  - from: "query_local_model"
+    to: "clean_data"
+  - from: "clean_data"
+    to: "send_report"
  "#).unwrap()
 }
 
