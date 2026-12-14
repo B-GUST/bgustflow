@@ -4,10 +4,90 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::net::IpAddr;
+use std::time::Duration;
 use surrealdb::engine::remote::http::Client;
 use surrealdb::Surreal;
 use utoipa::ToSchema;
 use uuid::Uuid;
+
+/// Anti-SSRF guard for outbound action URLs (`APIAction`).
+///
+/// Only `http`/`https` URLs pointing at public hosts are allowed. Blocked:
+/// schemes other than http/https, `localhost` / `*.local` / `*.internal` hosts,
+/// IPv4 loopback/private/link-local(169.254.0.0/16)/unspecified addresses and
+/// IPv6 loopback/ULA(fc00::/7)/link-local(fe80::/10)/IPv4-mapped addresses.
+///
+/// Host classification uses `host_str()` plus `std::net::IpAddr` parsing because
+/// `reqwest::Url` re-exports only `url::Url`, not `url::Host`.
+pub fn validate_action_url(raw: &str) -> Result<reqwest::Url> {
+    let parsed = reqwest::Url::parse(raw).map_err(|e| anyhow!("Invalid URL '{}': {}", raw, e))?;
+
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(anyhow!(
+                "Blocked URL scheme '{}' in '{}' (only http/https allowed)",
+                other,
+                raw
+            ));
+        }
+    }
+
+    let host_raw = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("URL '{}' has no host", raw))?
+        .to_ascii_lowercase();
+    let host_str = host_raw
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+
+    if let Ok(ip) = host_str.parse::<IpAddr>() {
+        match ip {
+            IpAddr::V4(v4) => {
+                if v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                {
+                    return Err(anyhow!("Blocked private/loopback IP '{}' in '{}'", ip, raw));
+                }
+            }
+            IpAddr::V6(v6) => {
+                let segments = v6.segments();
+                let is_ula = segments[0] & 0xfe00 == 0xfc00; // fc00::/7
+                let is_link_local = segments[0] & 0xffc0 == 0xfe80; // fe80::/10
+                let is_mapped_v4_bad = v6
+                    .to_ipv4_mapped()
+                    .map(|v4| {
+                        v4.is_loopback()
+                            || v4.is_private()
+                            || v4.is_link_local()
+                            || v4.is_unspecified()
+                    })
+                    .unwrap_or(false);
+                if v6.is_loopback()
+                    || v6.is_unspecified()
+                    || is_ula
+                    || is_link_local
+                    || is_mapped_v4_bad
+                {
+                    return Err(anyhow!("Blocked private/loopback IPv6 '{}' in '{}'", ip, raw));
+                }
+            }
+        }
+    } else if host_str.is_empty()
+        || host_str == "localhost"
+        || host_str.ends_with(".localhost")
+        || host_str.ends_with(".local")
+        || host_str.ends_with(".internal")
+    {
+        return Err(anyhow!("Blocked internal host '{}' in '{}'", host_str, raw));
+    }
+
+    Ok(parsed)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct FlowExecutionState {
@@ -53,7 +133,7 @@ impl FlowExecutor {
         let graph = FlowGraph::build(definition.clone())?;
         let order = graph.get_execution_order()?;
 
-        println!("📝 [bgustflow] Executing flow '{}' with {} nodes.", self.flow_id, order.len());
+        tracing::info!("📝 [bgustflow] Executing flow '{}' with {} nodes.", self.flow_id, order.len());
 
         self.save_checkpoint("Started", None).await?;
 
@@ -81,7 +161,7 @@ impl FlowExecutor {
         }
 
         self.save_checkpoint("Completed", None).await?;
-        println!("✅ [bgustflow] Flow '{}' finished successfully!", self.flow_id);
+        tracing::info!("✅ [bgustflow] Flow '{}' finished successfully!", self.flow_id);
         Ok(())
     }
 
@@ -119,7 +199,7 @@ impl FlowExecutor {
             });
 
             let _: Vec<Value> = db.update(&record_id).content(data).await?;
-            println!("💾 [bgustflow] Checkpoint saved to DB: status={}, node={:?}, error={:?}", status, node_str, error);
+            tracing::info!("💾 [bgustflow] Checkpoint saved to DB: status={}, node={:?}, error={:?}", status, node_str, error);
         }
         Ok(())
     }
@@ -142,23 +222,30 @@ impl FlowExecutor {
     }
 
     async fn execute_node(&mut self, node: &NodeDefinition) -> Result<()> {
-        println!("🚀 [bgustflow] Node '{}' [{}]: Executing...", node.id, node.node_type);
+        tracing::info!("🚀 [bgustflow] Node '{}' [{}]: Executing...", node.id, node.node_type);
 
         match node.node_type.as_str() {
             "WebhookTrigger" => {
-                println!("Triggered by Webhook. Initializing context...");
+                tracing::info!("Triggered by Webhook. Initializing context...");
                 self.context.insert("trigger_data".to_string(), node.config.clone());
             }
             "APIAction" => {
                 let url = node.config["url"].as_str().ok_or_else(|| anyhow!("Missing 'url' config"))?;
-                let method = node.config["method"].as_str().unwrap_or("GET");
-                println!("Calling endpoint ({}): {}...", method, url);
+                let method = node.config["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
+                let url = validate_action_url(url)?;
+                tracing::info!("Calling endpoint ({}): {}...", method, url);
 
-                let client = reqwest::Client::new();
-                let resp = if method == "POST" {
-                    client.post(url).json(&self.context).send().await?
-                } else {
-                    client.get(url).send().await?
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(15))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()?;
+
+                let resp = match method.as_str() {
+                    "GET" => client.get(url.clone()).send().await?,
+                    "POST" => client.post(url.clone()).json(&self.context).send().await?,
+                    "PUT" => client.put(url.clone()).json(&self.context).send().await?,
+                    "DELETE" => client.delete(url.clone()).send().await?,
+                    other => return Err(anyhow!("Unsupported HTTP method '{}'", other)),
                 };
 
                 let status = resp.status().as_u16();
@@ -166,27 +253,67 @@ impl FlowExecutor {
 
                 self.context.insert(format!("{}_status", node.id), Value::from(status));
                 self.context.insert(format!("{}_output", node.id), body);
+
+                if !(200..300).contains(&status) {
+                    return Err(anyhow!("APIAction call to '{}' failed with status {}", url, status));
+                }
             }
             "SMTPAction" => {
-                let to = node.config["to"].as_str().unwrap_or("client@firm.com");
-                let subject = node.config["subject"].as_str().unwrap_or("Workflow Notification");
-                println!("📧 [SMTP] Sent local mail to: {}, Subject: '{}'", to, subject);
-                self.context.insert(format!("{}_sent", node.id), Value::Bool(true));
+                return Err(anyhow!("NotImplemented: SMTPAction requires configured SMTP relay"));
             }
             "ForgeModelNode" => {
                 let model_type = node.config["model_type"].as_str().unwrap_or("BERT");
                 let project_id = node.config["project_id"].as_str().unwrap_or("legal");
-                println!("🧠 [FORGE MODEL] Querying model: {} for project: {}", model_type, project_id);
-                self.context.insert(format!("{}_prediction", node.id), serde_json::json!({
+
+                // Real HTTP invocation: LLM chat completions on the inference
+                // service, model prediction on the model server. Never fake output.
+                let (base_url, endpoint) = if model_type == "LLM" {
+                    (
+                        bgust_common::config::env_or("BGUST_INFER_URL", "http://127.0.0.1:8000"),
+                        "/v1/chat/completions",
+                    )
+                } else {
+                    (
+                        bgust_common::config::env_or("BGUST_SERVER_URL", "http://127.0.0.1:3000"),
+                        "/v1/models/predict",
+                    )
+                };
+                let url = format!("{}{}", base_url.trim_end_matches('/'), endpoint);
+                tracing::info!("🧠 [FORGE MODEL] Querying model: {} for project: {} at {}", model_type, project_id, url);
+
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(30))
+                    .build()?;
+
+                let mut request = client.post(url.clone());
+                if let Ok(token) = std::env::var("BGUST_SERVICE_TOKEN") {
+                    if !token.is_empty() {
+                        request = request.bearer_auth(token);
+                    }
+                }
+
+                let payload = serde_json::json!({
                     "model": model_type,
-                    "project": project_id,
-                    "prediction": "Recurso de amparo procedente",
-                    "confidence": 0.94
-                }));
+                    "project_id": project_id,
+                    "input": self.context,
+                });
+
+                let resp = request
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|e| anyhow!("ForgeModelNode call to '{}' failed: {}", url, e))?;
+                let status = resp.status().as_u16();
+                let body: Value = resp.json().await.unwrap_or(Value::Null);
+
+                if !(200..300).contains(&status) {
+                    return Err(anyhow!("ForgeModelNode service at '{}' returned status {}", url, status));
+                }
+
+                self.context.insert(format!("{}_prediction", node.id), body);
             }
             "ETLNode" => {
-                println!("🧹 [ETL] Filtering context data using Polars...");
-                self.context.insert(format!("{}_cleaned", node.id), Value::Bool(true));
+                return Err(anyhow!("NotImplemented: ETLNode requires configured bgustengineer pipeline"));
             }
             _ => {
                 return Err(anyhow!("Unknown node type: '{}'", node.node_type));
@@ -194,5 +321,65 @@ impl FlowExecutor {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_action_url_accepts_public_https() {
+        let url = validate_action_url("https://api.example.com/v1")
+            .expect("public https URL must be accepted");
+        assert_eq!(url.host_str(), Some("api.example.com"));
+    }
+
+    #[test]
+    fn validate_action_url_rejects_private_and_unsafe_targets() {
+        let rejected = [
+            "http://127.0.0.1",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+            "http://localhost",
+            "file:///etc/passwd",
+        ];
+        for raw in rejected {
+            assert!(
+                validate_action_url(raw).is_err(),
+                "expected rejection for '{}'",
+                raw
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn smtp_action_returns_not_implemented() {
+        let mut executor = FlowExecutor::new("test-flow".to_string(), None);
+        let node = NodeDefinition {
+            id: "smtp".to_string(),
+            node_type: "SMTPAction".to_string(),
+            config: serde_json::json!({ "to": "admin@example.com", "subject": "x" }),
+        };
+        let err = executor
+            .execute_node(&node)
+            .await
+            .expect_err("SMTPAction must not pretend success");
+        assert!(err.to_string().contains("NotImplemented"));
+    }
+
+    #[tokio::test]
+    async fn etl_node_returns_not_implemented() {
+        let mut executor = FlowExecutor::new("test-flow".to_string(), None);
+        let node = NodeDefinition {
+            id: "etl".to_string(),
+            node_type: "ETLNode".to_string(),
+            config: serde_json::json!({ "filter_column": "jurisdiction" }),
+        };
+        let err = executor
+            .execute_node(&node)
+            .await
+            .expect_err("ETLNode must not pretend success");
+        assert!(err.to_string().contains("NotImplemented"));
     }
 }

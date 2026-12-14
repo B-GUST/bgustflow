@@ -20,7 +20,7 @@ use tower_http::trace::TraceLayer;
 use tracing::info;
 use utoipa::{OpenApi, ToSchema};
 
-use crate::dag::FlowDefinition;
+use crate::dag::{FlowDefinition, FlowGraph};
 use crate::executor::{FlowExecutionState, FlowExecutor};
 
 #[derive(Clone)]
@@ -70,26 +70,33 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Build routes
+    // Build routes: public (health + OpenAPI docs) vs protected (flows + threads)
     let swagger = utoipa_swagger_ui::SwaggerUi::new("/docs")
         .url("/api/openapi.json", ApiDoc::openapi());
 
-    let app = Router::new()
-        .merge(swagger)
-        .route("/health", get(health))
+    let protected: Router<AppState> = Router::new()
         .route("/v1/flows", post(register_flow))
+        .route("/v1/flows/validate", post(validate_flow))
         .route("/v1/flows/:id", get(get_flow))
         .route("/v1/flows/:id/graph", get(get_flow_graph))
         .route("/v1/threads", get(list_executions).post(create_thread_run))
         .route("/v1/threads/:id/state", get(get_execution_state))
         .route("/v1/threads/:id/nodes", get(get_execution_node_statuses))
+        .route_layer(axum::middleware::from_fn(bgust_common::auth::auth_middleware));
+
+    let app = Router::new()
+        .merge(swagger)
+        .route("/health", get(health))
+        .merge(protected)
+        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
         .layer(bgust_common::config::cors_layer())
         .with_state(state);
 
-    let preferred = bgust_common::config::env_or("BGUST_FLOW_PORT", "5005")
-        .parse::<u16>()
-        .unwrap_or(5005);
+    let preferred = bgust_common::config::port_or(
+        "BGUST_FLOW_PORT",
+        bgust_common::config::DEFAULT_FLOW_PORT,
+    );
     let port = bgust_common::registry::bind_available(preferred, 100);
     let _ = bgust_common::registry::register_service(
         "bgustflow",
@@ -100,8 +107,9 @@ async fn main() -> anyhow::Result<()> {
         &["flow", "orchestrator", "dag"],
     );
 
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
-    info!("📡 Web server listening on http://localhost:{}", port);
+    let host = bgust_common::config::env_or("BGUST_FLOW_HOST", "127.0.0.1");
+    let listener = tokio::net::TcpListener::bind(format!("{}:{}", host, port)).await?;
+    info!("📡 Web server listening on http://{}:{}", host, port);
     
     axum::serve(listener, app).await?;
     Ok(())
@@ -180,6 +188,35 @@ async fn register_flow(
         "status": "Registered",
         "flow_id": flow_id
     })))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/flows/validate",
+    request_body = FlowDefinition,
+    responses(
+        (status = 200, description = "Flow definition is valid", body = Value),
+        (status = 400, description = "Flow definition is invalid (cycle or edge to missing node)", body = Value)
+    ),
+    tag = "Flows"
+)]
+async fn validate_flow(Json(payload): Json<FlowDefinition>) -> (StatusCode, Json<Value>) {
+    match FlowGraph::build(payload) {
+        Ok(graph) => match graph.get_execution_order() {
+            Ok(order) => (
+                StatusCode::OK,
+                Json(serde_json::json!({ "valid": true, "execution_order": order })),
+            ),
+            Err(e) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "valid": false, "error": e.to_string() })),
+            ),
+        },
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "valid": false, "error": e.to_string() })),
+        ),
+    }
 }
 
 #[utoipa::path(
@@ -469,6 +506,7 @@ edges:
     paths(
         health,
         register_flow,
+        validate_flow,
         get_flow,
         get_flow_graph,
         create_thread_run,
