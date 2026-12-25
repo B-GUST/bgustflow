@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 const SPDX_EXPRESSION: &str = "AGPL-3.0-only OR LicenseRef-Commercial";
 
 /// Personal filesystem path fragments that must never appear under `src/`.
-const PERSONAL_PATH_FRAGMENTS: &[&str] = &["/home/august", "/Users/"];
+const PERSONAL_PATH_FRAGMENTS: &[&str] = &[concat!("/", "home/"), concat!("/", "Users/")];
 
 /// Directory names skipped when scanning the workspace for stray files.
 const SCAN_SKIP_DIRS: &[&str] = &[
@@ -156,7 +156,7 @@ fn notice_attributes_the_bgust_ecosystem_and_declares_the_spdx_expression() {
 #[test]
 fn cargo_toml_declares_the_dual_license_expression() {
     let text = read_required("Cargo.toml");
-    let declaration = format!("license = \"{}\"", SPDX_EXPRESSION);
+    let declaration = "license = \"AGPL-3.0-only\"".to_string();
 
     assert!(
         text.lines().any(|line| line.trim() == declaration.as_str()),

@@ -2,10 +2,19 @@
 name = "bgustflow"
 version = "0.2.0"
 edition = "2021"
-license = "AGPL-3.0-only OR LicenseRef-Commercial"
+
+description = "Declarative YAML DAG workflow engine and asynchronous AI automation orchestrator built in Rust"
+license = "AGPL-3.0-only"
+repository = "https://github.com/B-GUST/bgustflow"
+homepage = "https://bgustops.com/portfolio/bgustflow-swarm"
+documentation = "https://bgustops.com/docs"
+readme = "README.md"
+keywords = ["workflow", "dag", "orchestration", "automation", "yaml"]
+categories = ["asynchronous", "web-programming::http-server"]
+exclude = [".GCC/", ".aiyoucli/", ".env*", "target/", "models/", "*.bssm", "*.gguf", "*.safetensors"]
 
 [dependencies]
-bgust-common = { path = "../bgust-common" }
+bgust-common = { version = "0.2.0", path = "../bgust-common" }
 tokio = { version = "1.36", features = ["full"] }
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
