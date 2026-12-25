@@ -23,10 +23,14 @@ use utoipa::{OpenApi, ToSchema};
 use crate::dag::{FlowDefinition, FlowGraph};
 use crate::executor::{FlowExecutionState, FlowExecutor};
 
+/// Shared server state: live executions, registered blueprints and the DB handle.
 #[derive(Clone)]
 pub struct AppState {
+    /// In-memory registry of executions, keyed by execution id.
     pub executions: Arc<RwLock<HashMap<String, FlowExecutionState>>>,
+    /// In-memory registry of flow blueprints, keyed by flow id.
     pub flows: Arc<RwLock<HashMap<String, FlowDefinition>>>,
+    /// Optional SurrealDB handle; when absent the service runs memory-only.
     pub db: Option<Surreal<Client>>,
 }
 

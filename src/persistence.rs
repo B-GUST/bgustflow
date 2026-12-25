@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use surrealdb::engine::remote::http::Client;
 use surrealdb::Surreal;
 
+/// Lists the ids of every flow blueprint persisted in SurrealDB.
 pub async fn list_flow_ids(db: &Surreal<Client>) -> Result<Vec<String>> {
     let mut response = db
         .query("SELECT id FROM flow_definitions")
@@ -25,6 +26,7 @@ pub async fn list_flow_ids(db: &Surreal<Client>) -> Result<Vec<String>> {
     Ok(ids.into_iter().collect())
 }
 
+/// Stores `flow` in SurrealDB and returns the record id it was written to.
 pub async fn upsert_flow_definition(
     db: &Surreal<Client>,
     flow: &FlowDefinition,
@@ -63,6 +65,7 @@ pub async fn upsert_flow_definition(
     Ok(record_id.to_string())
 }
 
+/// Loads a single flow blueprint by id, or `None` when it is not stored.
 pub async fn fetch_flow_definition(
     db: &Surreal<Client>,
     flow_id: &str,
@@ -103,6 +106,7 @@ pub async fn fetch_flow_definition(
     }))
 }
 
+/// Returns the stored blueprint of `flow_id` wrapped in a `flow_id` envelope.
 pub async fn fetch_full_graph(
     db: &Surreal<Client>,
     flow_id: &str,
@@ -124,6 +128,7 @@ pub async fn fetch_full_graph(
     }))
 }
 
+/// Writes one execution status row for a node, keeping its error if any.
 pub async fn record_node_status(
     db: &Surreal<Client>,
     execution_id: &str,
@@ -158,6 +163,7 @@ pub async fn record_node_status(
     Ok(())
 }
 
+/// Returns every per-node status row recorded for an execution, oldest first.
 pub async fn fetch_node_statuses(
     db: &Surreal<Client>,
     execution_id: &str,

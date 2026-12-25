@@ -89,27 +89,43 @@ pub fn validate_action_url(raw: &str) -> Result<reqwest::Url> {
     Ok(parsed)
 }
 
+/// Snapshot of a flow execution: status, active node, context and node results.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct FlowExecutionState {
+    /// Blueprint being executed.
     pub flow_id: String,
+    /// Identifier of this particular run.
     pub execution_id: String,
+    /// Lifecycle status: `Started`, `Running`, `Completed` or `Failed`.
     pub status: String,
+    /// Node that is running or ran last, if any.
     pub current_node: Option<String>,
+    /// Shared execution context passed from node to node.
     pub context: HashMap<String, Value>,
+    /// Failure message when `status` is `Failed`.
     pub error: Option<String>,
+    /// Per-node status keyed by node id.
     pub node_statuses: HashMap<String, String>,
 }
 
+/// Runs a [`FlowDefinition`] node by node, checkpointing state as it goes.
 pub struct FlowExecutor {
+    /// Blueprint being executed.
     pub flow_id: String,
+    /// Identifier of this particular run.
     pub execution_id: String,
+    /// Shared execution context passed from node to node.
     pub context: HashMap<String, Value>,
+    /// Per-node status keyed by node id.
     pub node_statuses: HashMap<String, String>,
+    /// Optional SurrealDB handle used for checkpoints.
     pub db: Option<Surreal<Client>>,
+    /// Optional channel used to publish state snapshots to the caller.
     pub state_tx: Option<tokio::sync::mpsc::UnboundedSender<FlowExecutionState>>,
 }
 
 impl FlowExecutor {
+    /// Creates an executor for `flow_id` with a fresh run id and empty context.
     pub fn new(flow_id: String, db: Option<Surreal<Client>>) -> Self {
         Self {
             flow_id,
@@ -121,11 +137,13 @@ impl FlowExecutor {
         }
     }
 
+    /// Attaches the channel used to publish state snapshots to the caller.
     pub fn with_sender(mut self, tx: tokio::sync::mpsc::UnboundedSender<FlowExecutionState>) -> Self {
         self.state_tx = Some(tx);
         self
     }
 
+    /// Executes `yaml_content` in topological order, stopping at the first failed node.
     pub async fn run_flow(&mut self, yaml_content: &str) -> Result<()> {
         let definition: FlowDefinition = serde_yaml::from_str(yaml_content)
             .map_err(|e| anyhow!("Failed to parse YAML flow definition: {:?}", e))?;

@@ -110,4 +110,13 @@ cargo run --release
 
 ## 📜 Licencia
 
-Este proyecto está bajo la licencia MIT.
+Este proyecto se distribuye bajo una **licencia dual**:
+
+```
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Commercial
+```
+
+*   **GNU AGPL v3.0** (texto íntegro en [`LICENSE`](LICENSE)) — copyleft con cláusula de red: si modificas `bgustflow` y lo ofreces por red, debes publicar el código fuente de tu versión modificada.
+*   **Licencia Comercial B-GUST** (texto en [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md)) — permite uso propietario, SaaS/gestión a terceros y distribución sin publicar modificaciones.
+
+Puedes elegir la que se adapte a tu caso. La atribución y la expresión SPDX completa se detallan en [`NOTICE`](NOTICE). Para contratar la licencia comercial: <services@bgustops.com>.

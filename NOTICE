@@ -1,0 +1,87 @@
+B-GUST Ecosystem — bgustflow
+Copyright (C) 2026 B-GUST (Benito August)
+https://bgustops.com — services@bgustops.com
+
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Commercial
+
+==============================================================================
+1. Attribution
+==============================================================================
+
+bgustflow, the workflow and agent orchestration engine of the B-GUST
+Ecosystem, is Copyright (C) 2026 B-GUST (Benito August).
+
+"bgustflow" and "B-GUST" are trademarks of B-GUST. No trademark or branding
+rights are granted by the licenses in this distribution beyond the fair use
+needed to satisfy the attribution requirements of the AGPL-3.0.
+
+Third-party components retain their own copyright notices and licenses. This
+NOTICE file refers only to the bgustflow codebase itself.
+
+==============================================================================
+2. Licensing — dual license
+==============================================================================
+
+bgustflow is offered under a choice of two licenses:
+
+    AGPL-3.0-only OR LicenseRef-Commercial
+
+  * AGPL-3.0-only
+    The GNU Affero General Public License, version 3 only. The complete,
+    unmodified license text is in the LICENSE file of this distribution.
+
+  * LicenseRef-Commercial
+    The B-GUST Commercial License. The complete license text is in the
+    COMMERCIAL_LICENSE.md file of this distribution.
+
+You may use, modify and distribute bgustflow under the terms of either
+license, at your option, subject to its conditions.
+
+Choosing AGPL-3.0
+-----------------
+If you distribute or convey a modified bgustflow, or run a modified version
+on a publicly accessible server and let users interact with it over a
+network, the AGPL-3.0 requires you to offer the Corresponding Source of the
+modified version to those users. If that obligation does not suit your use
+case, obtain a commercial license.
+
+Choosing the commercial license
+-------------------------------
+If you need to embed bgustflow in proprietary software, offer it as a
+managed or SaaS service without publishing your modifications, or avoid the
+source disclosure obligations of the AGPL-3.0, acquire the B-GUST Commercial
+License. Contact services@bgustops.com.
+
+==============================================================================
+3. Application of the AGPL-3.0 to this source
+==============================================================================
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU Affero General Public License as
+    published by the Free Software Foundation, version 3 of the License
+    (AGPL-3.0-only).
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+    GNU Affero General Public License for more details.
+
+    You should have received a copy of the GNU Affero General Public License
+    along with this program (see the LICENSE file). If not, see
+    <https://www.gnu.org/licenses/>.
+
+If you choose the commercial license instead, the terms in
+COMMERCIAL_LICENSE.md govern and the warranty disclaimer above is replaced by
+the one stated there.
+
+==============================================================================
+4. How to refer to this project
+==============================================================================
+
+In SPDX expressions, denote the licensing of this distribution as:
+
+    AGPL-3.0-only OR LicenseRef-Commercial
+
+Do not shorten it to "AGPL-3.0" or to "GPL": the AGPL-3.0 network-use clause
+is material to the grant, and the option of a commercial license is part of
+the licensing statement.
